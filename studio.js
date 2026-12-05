@@ -4,7 +4,12 @@ const records = [
   { name: 'Vector Field', ticker: 'VECT', mark: '⌁', signature: 'Valid', note: 'This example shows how a signed receipt can be matched to the memo in a Pump.fun issuance transaction.' },
   { name: 'Parallax', ticker: 'PRLX', mark: '⋈', signature: 'Unavailable', note: 'This example has no creator receipt available for independent signature verification.' },
 ];
-const draft = { name: '', ticker: '', description: '', image: '' };
+const draft = { name: '', ticker: '', description: '', image: '', website: '', twitter: '', telegram: '', devBuy: '' };
+let picture = null;
+const linkLabels = { website: 'Website', twitter: 'X / Twitter', telegram: 'Telegram' };
+function buyLabel() {
+  return Number(draft.devBuy) > 0 ? draft.devBuy.trim() + ' SOL' : 'None';
+}
 let step = 0;
 let complete = false;
 let lastPage = '';
@@ -32,10 +37,33 @@ $('#rows').addEventListener('click', event => {
 function preview() {
   $('#preview-name').textContent = draft.name.trim() || 'Untitled token';
   $('#preview-ticker').textContent = draft.ticker || 'TICKER';
+  $('#preview-buy').textContent = buyLabel();
+  $('#preview-picture').hidden = !picture;
+  $('#preview-placeholder').hidden = !!picture;
+  if (picture && $('#preview-picture').getAttribute('src') !== picture.data) $('#preview-picture').src = picture.data;
+  if (!picture) $('#preview-picture').removeAttribute('src');
 }
 function metadataManifest() {
-  const image = draft.image.trim();
-  return { name: draft.name.trim(), symbol: draft.ticker.trim(), description: draft.description.trim(), ...(image ? { image } : {}) };
+  const image = picture?.data || draft.image.trim();
+  const metadata = { name: draft.name.trim(), symbol: draft.ticker.trim(), description: draft.description.trim() };
+  if (image) metadata.image = image;
+  for (const key of Object.keys(linkLabels)) if (draft[key].trim()) metadata[key] = draft[key].trim();
+  return metadata;
+}
+async function readPicture(file) {
+  if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 4 * 1024 * 1024) throw new Error('Choose a PNG, JPEG or WebP image up to 4 MB.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const scale = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return {name:file.name, data:canvas.toDataURL('image/webp', .88)};
+  } finally { URL.revokeObjectURL(url); }
 }
 function publicUrl(value) {
   try {
@@ -60,7 +88,7 @@ function renderStep(focus) {
   const panel = $('#editor');
   if (complete) {
     panel.innerHTML = '<div class="eyebrow">Preview complete</div><h2>Launch walkthrough complete.</h2><p>Your draft reached the end of the simulated signing flow. No transaction was submitted.</p><div class="actions"><a class="primary" href="#registry">Explore registry</a><button id="restart" class="secondary">Start another draft</button></div>';
-    $('#restart').onclick = () => { Object.keys(draft).forEach(key => draft[key] = ''); complete = false; step = 0; renderStep(true); };
+    $('#restart').onclick = () => { Object.keys(draft).forEach(key => draft[key] = ''); picture = null; complete = false; step = 0; renderStep(true); };
   } else if (step === 0) {
     panel.innerHTML = `
       <h2>Coin information</h2>
@@ -70,21 +98,67 @@ function renderStep(focus) {
           <label>Ticker symbol<input name="ticker" required maxlength="10" pattern="[A-Za-z0-9]+" placeholder="MRDN"></label>
         </div>
         <label>Description<textarea name="description" maxlength="600" rows="4" placeholder="What should people know about your coin?"></textarea></label>
-        <label>Artwork URL (optional)<input name="image" placeholder="https://… or ipfs://…"></label>
+        <label>Upload coin picture<input name="picture" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPEG or WebP up to 4 MB. The downloaded preview metadata embeds your picture.</small></label>
+        <div id="picture-status" role="status"></div><button type="button" class="secondary" id="remove-picture" hidden>Remove picture</button>
+        <label id="artwork-link">Or use an artwork URL<input name="image" placeholder="https://… or ipfs://…"></label>
+        <fieldset><legend>Links (optional)</legend>
+          <label>Website<input name="website" inputmode="url" placeholder="https://yourproject.com"></label>
+          <label>X / Twitter<input name="twitter" inputmode="url" placeholder="https://x.com/yourproject"></label>
+          <label>Telegram<input name="telegram" inputmode="url" placeholder="https://t.me/yourproject"></label>
+        </fieldset>
+        <label>Dev buy (SOL, optional)<input name="devBuy" inputmode="decimal" placeholder="0.00"><small>Amount the creator would spend at launch. Leave blank for no buy. This preview simulates the purchase.</small></label>
         <div class="actions">
           <button class="primary" type="submit">Review details</button>
           <button class="secondary" type="button" id="sample">Use sample</button>
         </div>
       </form>`;
     const form = panel.querySelector('form');
+    const picker = form.elements.namedItem('picture');
+    const review = form.querySelector('[type=submit]');
+    const pictureStatus = $('#picture-status');
+    const removePicture = $('#remove-picture');
+    const artworkLink = $('#artwork-link');
+    function updatePicture() {
+      removePicture.hidden = !picture;
+      artworkLink.hidden = !!picture;
+      pictureStatus.textContent = picture ? picture.name : '';
+      preview();
+    }
+    updatePicture();
+    removePicture.onclick = () => { picture = null; picker.value = ''; updatePicture(); };
+    picker.onchange = async () => {
+      const file = picker.files[0];
+      if (!file) return;
+      picker.disabled = review.disabled = removePicture.disabled = true;
+      pictureStatus.textContent = 'Preparing picture…';
+      try {
+        const result = await readPicture(file);
+        if (!form.isConnected) return;
+        picture = result;
+        draft.image = form.elements.namedItem('image').value = '';
+        form.elements.namedItem('image').setCustomValidity('');
+        updatePicture();
+      } catch (error) {
+        picker.value = '';
+        pictureStatus.textContent = error instanceof DOMException ? 'Could not read that image. Choose another picture.' : error.message;
+      } finally { picker.disabled = review.disabled = removePicture.disabled = false; }
+    };
     for (const key of Object.keys(draft)) {
       const input = form.elements.namedItem(key);
       input.value = draft[key];
       input.oninput = () => { input.setCustomValidity(''); if (key === 'ticker') input.value = input.value.toUpperCase(); draft[key] = input.value; preview(); };
     }
-    $('#sample').onclick = () => { Object.assign(draft, {name:'Meridian', ticker:'MRDN', description:'A sample launch for exploring creator receipts.', image:''}); renderStep(false); };
+    $('#sample').onclick = () => { Object.assign(draft, {name:'Meridian', ticker:'MRDN', description:'A sample launch for exploring creator receipts.'}); renderStep(false); };
     form.onsubmit = event => {
       event.preventDefault();
+      if (review.disabled) return;
+      for (const key of Object.keys(linkLabels)) {
+        const value = draft[key].trim();
+        form.elements.namedItem(key).setCustomValidity(value && !(publicUrl(value) && /^https:/i.test(value)) ? 'Enter a full HTTPS link.' : '');
+      }
+      const amount = draft.devBuy.trim();
+      const validAmount = /^(?:\d+(?:\.\d{1,9})?|\.\d{1,9})$/.test(amount);
+      form.elements.namedItem('devBuy').setCustomValidity(amount && !validAmount ? 'Enter zero or a positive SOL amount with up to nine decimal places.' : '');
       const image = draft.image.trim();
       form.elements.namedItem('image').setCustomValidity(image && !publicUrl(image) ? 'Enter a public HTTPS or IPFS artwork address.' : '');
       form.elements.namedItem('name').setCustomValidity(draft.name.trim() ? '' : 'Enter a coin name.');
@@ -92,7 +166,8 @@ function renderStep(focus) {
       step = 1; renderStep(true);
     };
   } else if (step === 1) {
-    panel.innerHTML = '<h2>Review issuance</h2>' + facts([['Name',draft.name],['Ticker',draft.ticker],['Description',draft.description || '—'],['Artwork',draft.image.trim() || 'None'],['Creator identity','Sample public key'],['Initial purchase','None']]) + '<button type="button" class="secondary" id="export-manifest">Download metadata JSON</button><p>The live flow uses the creator’s public identity and shows a simulated network fee before wallet approval.</p><div class="actions"><button class="primary" id="next">Continue to signing</button><button class="secondary" id="back">Edit details</button></div>';
+    const links = Object.entries(linkLabels).filter(([key]) => draft[key].trim()).map(([key,label]) => [label,draft[key].trim()]);
+    panel.innerHTML = '<h2>Review issuance</h2>' + facts([['Name',draft.name],['Ticker',draft.ticker],['Description',draft.description || '—'],['Artwork',picture?.name || draft.image.trim() || 'None'],...links,['Creator identity','Sample public key'],['Simulated dev buy',buyLabel()]]) + '<button type="button" class="secondary" id="export-manifest">Download metadata JSON</button><p>The live flow uses the creator’s public identity and shows a simulated network fee before wallet approval.</p><div class="actions"><button class="primary" id="next">Continue to signing</button><button class="secondary" id="back">Edit details</button></div>';
     $('#export-manifest').onclick = downloadManifest;
     $('#next').onclick = () => { step = 2; renderStep(true); };
   } else {
