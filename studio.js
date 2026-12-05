@@ -21,20 +21,12 @@ function renderRows() {
   const matching = records.filter(record => (record.name + ' ' + record.ticker).toLowerCase().includes(query));
   $('#rows').innerHTML = matching.map(record => {
     const index = records.indexOf(record);
-    return '<div class="row"><div class="cell-token"><span class="token-art art-' + index + '" aria-hidden="true">' + record.mark + '</span><div><strong>' + record.name + '</strong><small>' + record.ticker + '</small></div></div><span class="state ' + (index === 2 ? 'missing' : '') + '">' + record.signature + '</span><span class="venue">Pump.fun</span><button class="receipt-btn" data-record="' + index + '" aria-label="Inspect ' + record.name + ' sample record">Inspect</button></div>';
+    return '<div class="row"><div class="cell-token"><span class="token-art art-' + index + '" aria-hidden="true">' + record.mark + '</span><div><strong>' + record.name + '</strong><small>' + record.ticker + '</small></div></div><span class="state ' + (index === 2 ? 'missing' : '') + '">' + record.signature + '</span><span class="venue">Pump.fun</span><a class="receipt-btn" href="#coin/' + record.ticker.toLowerCase() + '" aria-label="Inspect ' + record.name + ' sample coin">Inspect</a></div>';
   }).join('') || '<p class="empty" role="status">No sample launches match this search.</p>';
 }
 $('#search').addEventListener('input', renderRows);
-$('#rows').addEventListener('click', event => {
-  const button = event.target.closest('[data-record]');
-  if (!button) return;
-  const record = records[Number(button.dataset.record)];
-  $('#r-title').textContent = record.name;
-  $('#r-note').textContent = record.note;
-  $('#r-facts').innerHTML = facts([['Ticker', record.ticker], ['Signature check', record.signature], ['Network', 'Solana devnet']]).slice(4,-5);
-  $('#receipt').showModal();
-});
 function preview() {
+  scheduleFingerprint();
   $('#preview-name').textContent = draft.name.trim() || 'Untitled token';
   $('#preview-ticker').textContent = draft.ticker || 'TICKER';
   $('#preview-buy').textContent = buyLabel();
@@ -71,8 +63,11 @@ function publicUrl(value) {
     return /^(https|ipfs):\/\//i.test(value) && !/[\s\\]/.test(value) && !!url.hostname && !url.username && !url.password;
   } catch { return false; }
 }
-function downloadManifest() {
-  const blob = new Blob([JSON.stringify(metadataManifest(), null, 2) + '\n'], {type: 'application/json'});
+function manifestBytes(metadata) {
+  return new TextEncoder().encode(JSON.stringify(metadata, null, 2) + '\n');
+}
+function downloadManifest(metadata) {
+  const blob = new Blob([manifestBytes(metadata)], {type: 'application/json'});
   const href = URL.createObjectURL(blob);
   const link = Object.assign(document.createElement('a'), {href, download: 'token-metadata.json'});
   document.body.append(link);
@@ -80,14 +75,113 @@ function downloadManifest() {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
+async function fingerprint(metadata) {
+  const digest = await crypto.subtle.digest('SHA-256', manifestBytes(metadata));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+let hashTimer, hashRevision = 0;
+function scheduleFingerprint() {
+  clearTimeout(hashTimer);
+  const revision = ++hashRevision;
+  const output = $('#draft-fingerprint');
+  if (!draft.name.trim() || !draft.ticker || step !== 0) { output.textContent = '—'; return; }
+  output.textContent = 'Calculating…';
+  hashTimer = setTimeout(async () => {
+    try {
+      const hash = await fingerprint(metadataManifest());
+      if (revision === hashRevision) output.textContent = hash.slice(0,12) + '…';
+    } catch { if (revision === hashRevision) output.textContent = 'Unavailable'; }
+  }, 180);
+}
+function snapshotHash(metadata, buy) {
+  return '#coin/draft/' + encodeURIComponent(JSON.stringify({v:1, metadata, buy}));
+}
+function readSnapshot(encoded) {
+  if (encoded.length > 2300000) throw Error();
+  const {v, metadata:m, buy} = JSON.parse(decodeURIComponent(encoded));
+  if (v !== 1 || !m || typeof m.name !== 'string' || !m.name.trim() || m.name.length > 32 ||
+    typeof m.symbol !== 'string' || !/^[A-Za-z0-9]{1,10}$/.test(m.symbol) ||
+    typeof m.description !== 'string' || m.description.length > 600 ||
+    typeof buy !== 'string' || !/^(None|(?:\d+(?:\.\d{1,9})?|\.\d{1,9}) SOL)$/.test(buy)) throw Error();
+  const metadata = {name:m.name, symbol:m.symbol, description:m.description};
+  if (m.image) {
+    if (typeof m.image !== 'string' || !(publicUrl(m.image) || /^data:image\/(webp|png|jpeg);base64,[a-zA-Z0-9+/]+=*$/.test(m.image))) throw Error();
+    metadata.image = m.image;
+  }
+  for (const key of Object.keys(linkLabels)) {
+    if (!m[key]) continue;
+    if (typeof m[key] !== 'string' || !/^https:/i.test(m[key]) || !publicUrl(m[key])) throw Error();
+    metadata[key] = m[key];
+  }
+  return {metadata, buy};
+}
+function openCoin(id) {
+  const panel = $('#coin');
+  try {
+    if (id.startsWith('draft/')) {
+      const {metadata, buy} = readSnapshot(id.slice(6));
+      renderCoin(panel, metadata, {buy});
+      document.title = metadata.name + ' · Shared coin preview';
+    } else {
+      const sample = records.find(item => item.ticker.toLowerCase() === id);
+      if (!sample) throw Error();
+      renderCoin(panel, {name:sample.name,symbol:sample.ticker,description:sample.note}, {sample, buy:'None'});
+      document.title = sample.name + ' · Sample coin';
+    }
+  } catch {
+    panel.innerHTML = '<h1>Coin page unavailable</h1><p>This link is incomplete or unrecognized.</p><a class="text-link" href="#registry">Browse the launch index</a>';
+  }
+}
+function renderCoin(panel, metadata, {buy, sample, preview = false}) {
+  const label = sample ? 'Sample registry record' : preview ? 'Final coin preview' : 'Shared coin preview';
+  const art = metadata.image?.startsWith('ipfs://') ? 'https://ipfs.io/ipfs/' + metadata.image.slice(7).replace(/^ipfs\//,'') : metadata.image;
+  const socials = Object.entries(linkLabels).filter(([key]) => metadata[key]).map(([key,title]) =>
+    '<a class="text-link" rel="noreferrer" target="_blank" href="' + escapeHtml(metadata[key]) + '">' + title + '</a>').join('');
+  panel.innerHTML = (preview ? '' : '<a href="#registry" class="text-link">Back to launch index</a>') +
+    '<article class="coin-sheet"><div class="eyebrow">' + label + '</div><div class="coin-identity"><span class="token-art large">' + (sample?.mark || '∿') + '</span><div><h2>' + escapeHtml(metadata.name) + '</h2><code>$' + escapeHtml(metadata.symbol) + '</code></div></div>' +
+    '<p class="coin-description">' + escapeHtml(metadata.description) + '</p><div class="coin-links">' + socials + '</div>' +
+    facts([['Launch venue','Pump.fun · Solana devnet'],['Simulated dev buy',buy],['Creator receipt',sample ? 'Example · ' + sample.signature : 'Unsigned preview'],['Issuance','No on-chain transaction']]) +
+    '<section class="print-box"><h3>Manifest fingerprint</h3><p>SHA-256 of the downloaded token-metadata.json file.</p><code class="full-print" aria-live="polite">Calculating…</code><div class="actions"><button type="button" class="secondary copy-print" disabled>Copy fingerprint</button><button type="button" class="secondary download-json">Download metadata JSON</button></div></section>' +
+    '<div class="actions"><button type="button" class="secondary copy-coin">Copy share link</button></div><small class="share-note">Anyone with the link can view this ' + (sample ? 'sample record.' : 'snapshot, including its artwork and links.') + '</small><div class="copy-result" role="status"></div></article>';
+  if (art) {
+    const img = new Image();
+    img.className = 'coin-portrait'; img.alt = metadata.name + ' artwork'; img.referrerPolicy = 'no-referrer';
+    img.onload = () => { if (placeholder.isConnected) placeholder.replaceWith(img); };
+    const placeholder = panel.querySelector('.token-art');
+    img.src = art;
+  }
+  const out = panel.querySelector('.full-print');
+  const copyPrint = panel.querySelector('.copy-print');
+  const feedback = panel.querySelector('.copy-result');
+  async function copy(value, message) {
+    try { await navigator.clipboard.writeText(value); feedback.textContent = message; }
+    catch {
+      const input = document.createElement('textarea');
+      input.setAttribute('aria-label','Text to copy'); input.readOnly = true; input.value = value;
+      feedback.replaceChildren('Select and copy the text below.', input); input.select();
+    }
+  }
+  fingerprint(metadata).then(hash => {
+    out.textContent = hash; copyPrint.disabled = false;
+    copyPrint.onclick = () => copy(hash,'Fingerprint copied.');
+  }).catch(() => {out.textContent = 'Fingerprint unavailable in this browser.';});
+  panel.querySelector('.download-json').onclick = () => downloadManifest(metadata);
+  panel.querySelector('.copy-coin').onclick = () => {
+    const url = new URL(location.href); url.search = '';
+    url.hash = sample ? '#coin/' + sample.ticker.toLowerCase() : snapshotHash(metadata,buy);
+    copy(url.href,'Coin page link copied.');
+  };
+}
 function renderStep(focus) {
   document.querySelectorAll('.steps li').forEach((node, i) => {
     node.classList.toggle('current', i === step);
     if (i === step) node.setAttribute('aria-current', 'step'); else node.removeAttribute('aria-current');
   });
   const panel = $('#editor');
+  $('#launch').classList.toggle('full-preview', step === 1 || complete);
   if (complete) {
-    panel.innerHTML = '<div class="eyebrow">Preview complete</div><h2>Launch walkthrough complete.</h2><p>Your draft reached the end of the simulated signing flow. No transaction was submitted.</p><div class="actions"><a class="primary" href="#registry">Explore registry</a><button id="restart" class="secondary">Start another draft</button></div>';
+    panel.innerHTML = '<div class="eyebrow">Preview complete</div><h2>Launch walkthrough complete.</h2><p>Your draft reached the end of the simulated signing flow. No transaction was submitted.</p><div class="actions"><a class="primary" id="open-snapshot">Open shareable coin page</a><button id="restart" class="secondary">Start another draft</button></div>';
+    $('#open-snapshot').href = snapshotHash(metadataManifest(), buyLabel());
     $('#restart').onclick = () => { Object.keys(draft).forEach(key => draft[key] = ''); picture = null; complete = false; step = 0; renderStep(true); };
   } else if (step === 0) {
     panel.innerHTML = `
@@ -108,7 +202,7 @@ function renderStep(focus) {
         </fieldset>
         <label>Dev buy (SOL, optional)<input name="devBuy" inputmode="decimal" placeholder="0.00"><small>Amount the creator would spend at launch. Leave blank for no buy. This preview simulates the purchase.</small></label>
         <div class="actions">
-          <button class="primary" type="submit">Review details</button>
+          <button class="primary" type="submit">Preview coin page</button>
           <button class="secondary" type="button" id="sample">Use sample</button>
         </div>
       </form>`;
@@ -165,26 +259,27 @@ function renderStep(focus) {
       if (!form.reportValidity()) return;
       step = 1; renderStep(true);
     };
-  } else if (step === 1) {
-    const links = Object.entries(linkLabels).filter(([key]) => draft[key].trim()).map(([key,label]) => [label,draft[key].trim()]);
-    panel.innerHTML = '<h2>Review issuance</h2>' + facts([['Name',draft.name],['Ticker',draft.ticker],['Description',draft.description || '—'],['Artwork',picture?.name || draft.image.trim() || 'None'],...links,['Creator identity','Sample public key'],['Simulated dev buy',buyLabel()]]) + '<button type="button" class="secondary" id="export-manifest">Download metadata JSON</button><p>The live flow uses the creator’s public identity and shows a simulated network fee before wallet approval.</p><div class="actions"><button class="primary" id="next">Continue to signing</button><button class="secondary" id="back">Edit details</button></div>';
-    $('#export-manifest').onclick = downloadManifest;
-    $('#next').onclick = () => { step = 2; renderStep(true); };
   } else {
-    panel.innerHTML = '<h2>Sign &amp; publish</h2><p>In the live flow, sign the request locally, import the signed receipt, then approve the Pump.fun transaction in your wallet.</p><div class="disclosure">This walkthrough uses a sample receipt and a simulated wallet approval.</div><form><label class="check"><input type="checkbox" required>Use the sample signed receipt</label><div class="actions"><button class="primary" type="submit">Simulate approval</button><button class="secondary" id="back" type="button">Back to review</button></div></form>';
-    panel.querySelector('form').onsubmit = event => { event.preventDefault(); complete = true; renderStep(true); };
+    renderCoin(panel, metadataManifest(), { buy: buyLabel(), preview: true });
+    const confirm = document.createElement('form');
+    confirm.className = 'confirm-preview';
+    confirm.innerHTML = '<label class="check"><input type="checkbox" required>Use the sample signed receipt for this simulation</label><div class="actions"><button class="primary" type="submit">Simulate launch</button><button class="secondary" type="button" id="back">Edit coin information</button></div>';
+    panel.append(confirm);
+    $('#back').onclick = () => { step = 0; renderStep(true); };
+    confirm.onsubmit = event => { event.preventDefault(); complete = true; renderStep(true); };
   }
-  if ($('#back')) $('#back').onclick = () => { step--; renderStep(true); };
   preview();
   if (focus) { const heading = panel.querySelector('h2'); heading.tabIndex = -1; heading.focus(); }
 }
 function route() {
   const raw = location.hash.slice(1);
-  const page = ['launch','registry','guide'].includes(raw) ? raw : 'home';
-  $('#home').hidden = page === 'launch'; $('#launch').hidden = page !== 'launch';
+  const page = raw.startsWith('coin/') ? 'coin' : ['launch','registry','guide'].includes(raw) ? raw : 'home';
+  $('#home').hidden = page === 'launch' || page === 'coin'; $('#coin').hidden = page !== 'coin'; $('#launch').hidden = page !== 'launch';
   document.querySelectorAll('nav a').forEach(a => {
     if (a.hash === '#' + page) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
   });
+  document.title = 'Post-quantum Launchpad · Design preview';
+  if (page === 'coin') openCoin(raw.slice(5));
   if (page === 'launch') renderStep(false);
   if (page === 'guide' || page === 'registry') { const section = document.getElementById(page); section.scrollIntoView(); section.focus({preventScroll:true}); }
   else { window.scrollTo(0,0); if (lastPage) $('#content').focus({preventScroll:true}); }
