@@ -4,7 +4,7 @@ const records = [
   { name: 'Vector Field', ticker: 'VECT', mark: '⌁', signature: 'Valid', note: 'This example shows how a signed receipt can be matched to the memo in a Pump.fun issuance transaction.' },
   { name: 'Parallax', ticker: 'PRLX', mark: '⋈', signature: 'Unavailable', note: 'This example has no creator receipt available for independent signature verification.' },
 ];
-const draft = { name: '', ticker: '', description: '', uri: '' };
+const draft = { name: '', ticker: '', description: '', image: '', uri: '' };
 let step = 0;
 let complete = false;
 let lastPage = '';
@@ -33,6 +33,28 @@ function preview() {
   $('#preview-name').textContent = draft.name.trim() || 'Untitled token';
   $('#preview-ticker').textContent = draft.ticker || 'TICKER';
 }
+function metadataManifest() {
+  const image = draft.image.trim();
+  return { name: draft.name.trim(), symbol: draft.ticker.trim(), description: draft.description.trim(), ...(image ? { image } : {}) };
+}
+function publicUrl(value) {
+  try {
+    const url = new URL(value);
+    return /^(https|ipfs):\/\//i.test(value) && !/[\s\\]/.test(value) && !!url.hostname && !url.username && !url.password;
+  } catch { return false; }
+}
+function downloadManifest() {
+  const blob = new Blob([JSON.stringify(metadataManifest(), null, 2) + '\n'], {type: 'application/json'});
+  const href = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement('a'), {href, download: 'token-metadata.json'});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+function manifestPanel(open) {
+  return '<details class="manifest"' + (open ? ' open' : '') + '><summary>Token metadata manifest</summary><pre id="manifest-json"></pre><button type="button" class="secondary" id="export-manifest">Download JSON</button></details>';
+}
 function renderStep(focus) {
   document.querySelectorAll('.steps li').forEach((node, i) => {
     node.classList.toggle('current', i === step);
@@ -43,29 +65,37 @@ function renderStep(focus) {
     panel.innerHTML = '<div class="eyebrow">Preview complete</div><h2>Launch walkthrough complete.</h2><p>Your draft reached the end of the simulated signing flow. No transaction was submitted.</p><div class="actions"><a class="primary" href="#registry">Explore registry</a><button id="restart" class="secondary">Start another draft</button></div>';
     $('#restart').onclick = () => { Object.keys(draft).forEach(key => draft[key] = ''); complete = false; step = 0; renderStep(true); };
   } else if (step === 0) {
-    panel.innerHTML = '<h2>Token details</h2><form><div class="pair"><label>Token name<input name="name" required maxlength="32" placeholder="Meridian"></label><label>Ticker<input name="ticker" required maxlength="10" pattern="[A-Za-z0-9]+" placeholder="MRDN"></label></div><label>Description <textarea name="description" maxlength="600" rows="3" placeholder="What should people know about this token?"></textarea></label><label>Public metadata URL<input name="uri" required placeholder="https://… or ipfs://…"><small>Use a public URL or fill in the sample to try the flow.</small></label><div class="actions"><button class="primary" type="submit">Review details</button><button class="secondary" type="button" id="sample">Use sample</button></div></form>';
+    panel.innerHTML = '<h2>Token details</h2><form><div class="pair"><label>Token name<input name="name" required maxlength="32" placeholder="Meridian"></label><label>Ticker<input name="ticker" required maxlength="10" pattern="[A-Za-z0-9]+" placeholder="MRDN"></label></div><label>Description <textarea name="description" maxlength="600" rows="3" placeholder="What should people know about this token?"></textarea></label><label>Artwork URL (optional)<input name="image" placeholder="https://… or ipfs://…"></label>' + manifestPanel(true) + '<label>Published metadata URL (optional for preview)<input name="uri" placeholder="https://… or ipfs://…"><small>The site generates your JSON. For a real launch, publish the downloaded file and enter its address.</small></label><div class="actions"><button class="primary" type="submit">Review details</button><button class="secondary" type="button" id="sample">Use sample</button></div></form>';
     const form = panel.querySelector('form');
     for (const key of Object.keys(draft)) {
       const input = form.elements.namedItem(key);
       input.value = draft[key];
-      input.oninput = () => { input.setCustomValidity(''); if (key === 'ticker') input.value = input.value.toUpperCase(); draft[key] = input.value; preview(); };
+      input.oninput = () => { input.setCustomValidity(''); if (key === 'ticker') input.value = input.value.toUpperCase(); draft[key] = input.value; preview(); $('#manifest-json').textContent = JSON.stringify(metadataManifest(), null, 2); };
     }
-    $('#sample').onclick = () => { Object.assign(draft, {name:'Meridian', ticker:'MRDN', description:'A sample launch for exploring creator receipts.', uri:'https://example.org/meridian.json'}); renderStep(false); };
+    $('#sample').onclick = () => { Object.assign(draft, {name:'Meridian', ticker:'MRDN', description:'A sample launch for exploring creator receipts.', image:'', uri:''}); renderStep(false); };
+    function validateDetails() {
+      for (const key of ['name','ticker','image','uri']) form.elements.namedItem(key).setCustomValidity('');
+      for (const key of ['image','uri']) {
+        if (draft[key].trim() && !publicUrl(draft[key].trim())) form.elements.namedItem(key).setCustomValidity('Enter a public HTTPS or IPFS address.');
+      }
+      if (!draft.name.trim()) form.elements.namedItem('name').setCustomValidity('Enter a token name.');
+      return form.reportValidity();
+    }
+    $('#export-manifest').onclick = () => { if (validateDetails()) downloadManifest(); };
     form.onsubmit = event => {
       event.preventDefault();
-      let uri;
-      try { uri = new URL(draft.uri.trim()); } catch {}
-      if (!draft.name.trim()) { form.elements.namedItem('name').setCustomValidity('Enter a token name.'); form.reportValidity(); return; }
-      if (!uri || !['https:', 'ipfs:'].includes(uri.protocol) || !uri.host || uri.username || uri.password) { form.elements.namedItem('uri').setCustomValidity('Enter an HTTPS or IPFS address.'); form.reportValidity(); return; }
+      if (!validateDetails()) return;
       step = 1; renderStep(true);
     };
   } else if (step === 1) {
-    panel.innerHTML = '<h2>Review issuance</h2>' + facts([['Name',draft.name],['Ticker',draft.ticker],['Description',draft.description || '—'],['Metadata',draft.uri],['Creator identity','Sample public key'],['Initial purchase','None']]) + '<p>The live flow uses the creator’s public identity and shows a simulated network fee before wallet approval.</p><div class="actions"><button class="primary" id="next">Continue to signing</button><button class="secondary" id="back">Edit details</button></div>';
+    panel.innerHTML = '<h2>Review issuance</h2>' + facts([['Name',draft.name],['Ticker',draft.ticker],['Description',draft.description || '—'],['Metadata location',draft.uri.trim() || 'Local JSON draft'],['Creator identity','Sample public key'],['Initial purchase','None']]) + manifestPanel(true) + '<p>The live flow uses the creator’s public identity and shows a simulated network fee before wallet approval.</p><div class="actions"><button class="primary" id="next">Continue to signing</button><button class="secondary" id="back">Edit details</button></div>';
+    $('#export-manifest').onclick = downloadManifest;
     $('#next').onclick = () => { step = 2; renderStep(true); };
   } else {
     panel.innerHTML = '<h2>Sign &amp; publish</h2><p>In the live flow, sign the request locally, import the signed receipt, then approve the Pump.fun transaction in your wallet.</p><div class="disclosure">This walkthrough uses a sample receipt and a simulated wallet approval.</div><form><label class="check"><input type="checkbox" required>Use the sample signed receipt</label><div class="actions"><button class="primary" type="submit">Simulate approval</button><button class="secondary" id="back" type="button">Back to review</button></div></form>';
     panel.querySelector('form').onsubmit = event => { event.preventDefault(); complete = true; renderStep(true); };
   }
+  if ($('#manifest-json')) $('#manifest-json').textContent = JSON.stringify(metadataManifest(), null, 2);
   if ($('#back')) $('#back').onclick = () => { step--; renderStep(true); };
   preview();
   if (focus) { const heading = panel.querySelector('h2'); heading.tabIndex = -1; heading.focus(); }
